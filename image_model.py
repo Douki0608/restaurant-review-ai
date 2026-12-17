@@ -6,7 +6,7 @@ import numpy as np
 
 from model import softmax
 
-CLIP_DIR = Path(__file__).resolve().parent / "models" / "clip"
+CLIP_DIR = Path(__file__).resolve().parent / "models" / "clip-b16"
 LABEL_ORDER = ("positive", "neutral", "negative")
 
 # Several descriptions per label; CLIP compares the photo with each one.
@@ -35,9 +35,9 @@ PROMPTS = {
     ],
 }
 
-# Text usually carries the opinion; the photo supports it.
-TEXT_WEIGHT = 0.7
-IMAGE_WEIGHT = 0.3
+# Base weight of each signal. Typed text usually carries the opinion; text
+# read from the photo (OCR) next; the photo itself only supports them.
+WEIGHTS = {"text": 1.0, "ocr": 0.6, "image": 0.4}
 CLIP_LOGIT_SCALE = 100.0
 
 
@@ -100,9 +100,19 @@ class ImageSentimentModel:
         return max(scores, key=scores.get), scores
 
 
-def combine(text_scores=None, image_scores=None):
-    """Weighted average of the available scores; returns (prediction, scores)."""
-    parts = [(s, w) for s, w in ((text_scores, TEXT_WEIGHT), (image_scores, IMAGE_WEIGHT)) if s]
+def confidence(scores):
+    """0 when the three labels are tied, 1 when one label has all the weight."""
+    return (max(scores.values()) - 1 / 3) / (2 / 3)
+
+
+def combine(text_scores=None, image_scores=None, ocr_scores=None):
+    """Weighted average of the available scores; returns (prediction, scores).
+
+    Each signal's weight grows with how sure it is, so a confident signal is
+    not outvoted by an unsure one (an unsure photo barely moves a clear text).
+    """
+    signals = {"text": text_scores, "ocr": ocr_scores, "image": image_scores}
+    parts = [(s, WEIGHTS[name] * (0.25 + confidence(s))) for name, s in signals.items() if s]
     if not parts:
         raise ValueError("Provide text, an image, or both.")
     total = sum(w for _, w in parts)

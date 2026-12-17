@@ -50,3 +50,14 @@ for text, expected in [("món ăn này ngon quá", "positive"),
     assert abs(sum(scores.values()) - 1) < 1e-6
     print(f"{language} {prediction:8} (expected {expected:8}): {text}")
 print("Bilingual smoke test completed.")
+
+# Parallel local pipeline (text + OCR + photo) and confidence-weighted fusion.
+from local_pipeline import analyze_local
+import ocr
+
+result = analyze_local("phở nguội và quá mặn", Image.new("RGB", (300, 300), "white"),
+                       bilingual, image_model)
+assert result["overall"] == "negative", result
+assert abs(sum(result["scores"].values()) - 1) < 1e-6
+print("pipeline:", result["overall"], "| OCR available:", ocr.available())
+print("Pipeline smoke test completed.")

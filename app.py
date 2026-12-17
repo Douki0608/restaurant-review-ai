@@ -1,4 +1,4 @@
-"""Browser-based local interface; no external inference API."""
+"""Restaurant review sentiment web app: Claude online, or local models offline."""
 import subprocess
 import sys
 from pathlib import Path
@@ -7,13 +7,18 @@ import streamlit as st
 from PIL import Image, UnidentifiedImageError
 
 import download_model
-from image_model import IMAGE_WEIGHT, TEXT_WEIGHT, ImageSentimentModel, combine
+import ocr
+from claude_model import MODEL as CLAUDE_MODEL, ClaudeReviewModel, find_api_key
+from image_model import ImageSentimentModel
+from local_pipeline import analyze_local
 from model import VI_MODEL_DIR, BilingualSentimentModel
 
 st.set_page_config(page_title="Restaurant Review AI", page_icon="🍽️", layout="centered")
 
-EMOJI = {"positive": "😊", "neutral": "😐", "negative": "😞"}
-LANGUAGE = {"vi": "Vietnamese", "en": "English"}
+EMOJI = {"positive": "😊", "neutral": "😐", "negative": "😞", "none": "➖"}
+LANGUAGE = {"vi": "Vietnamese", "en": "English", "other": "Other"}
+ENGINE_CLAUDE = "Claude (online, most accurate)"
+ENGINE_LOCAL = "Local models (offline, free)"
 
 
 @st.cache_resource(show_spinner=False)
@@ -45,15 +50,47 @@ def load_image_model():
     return ImageSentimentModel()
 
 
+@st.cache_resource
+def load_claude_model():
+    return ClaudeReviewModel()
+
+
 def show_scores(scores):
     for label in ("positive", "neutral", "negative"):
         st.progress(scores[label], text=f"{label.title()}: {scores[label]:.1%}")
 
 
+def show_overall(prediction, scores):
+    st.subheader("Overall result")
+    box = {"positive": st.success, "negative": st.error}.get(prediction, st.info)
+    box(f"{EMOJI[prediction]} {prediction.title()}")
+    st.metric("Confidence", f"{scores[prediction]:.1%}")
+    show_scores(scores)
+
+
+def show_part(title, result, extra=None):
+    """One column of the local breakdown: (prediction, scores[, language])."""
+    st.markdown(f"**{title}:** {EMOJI[result[0]]} {result[0].title()}")
+    if extra:
+        st.caption(extra)
+    show_scores(result[1])
+
+
 st.title("🍽️ Restaurant Review AI")
-st.caption("Local AI • Vietnamese & English text + photo • CPU inference")
+st.caption("Vietnamese & English text + photo (with OCR)")
 st.write("Find out whether a restaurant review sounds positive, neutral, or negative. "
-         "Add the review text, a photo, or both.")
+         "Add the review text, a photo, or both. Text inside the photo (a screenshot "
+         "of a review, a bill, a sign) is read too.")
+
+has_key = bool(find_api_key())
+engine = st.radio("AI engine", [ENGINE_CLAUDE, ENGINE_LOCAL], index=0 if has_key else 1,
+                  horizontal=True)
+if engine == ENGINE_CLAUDE and not has_key:
+    st.warning("Claude needs an Anthropic API key (ANTHROPIC_API_KEY), which is not set "
+               "on this server. Using the local models instead.")
+    engine = ENGINE_LOCAL
+if engine == ENGINE_LOCAL and not ocr.available():
+    st.caption("OCR is off here: the tesseract program is not installed.")
 
 with st.form("sentiment_form"):
     text = st.text_area("Review text", height=150, max_chars=1000,
@@ -73,37 +110,52 @@ if submitted:
 
     if not text.strip() and image is None:
         st.warning("Please enter some text or upload a photo.")
+    elif engine == ENGINE_CLAUDE:
+        try:
+            with st.spinner("Claude is reading the review..."):
+                result = load_claude_model().analyze(text, image)
+            show_overall(result["overall"], result["scores"])
+            st.markdown(f"**Why:** {result['reason']}")
+            left, right = st.columns(2)
+            with left:
+                st.markdown(f"**Text:** {EMOJI[result['text_sentiment']]} "
+                            f"{result['text_sentiment'].title()}")
+                st.caption(f"Language: {LANGUAGE[result['language']]}")
+            with right:
+                st.markdown(f"**Photo:** {EMOJI[result['image_sentiment']]} "
+                            f"{result['image_sentiment'].title()}")
+                if image is not None:
+                    st.image(image, use_container_width=True)
+            if result["text_in_image"]:
+                st.markdown("**Text read from the photo:**")
+                st.text(result["text_in_image"])
+        except Exception as exc:
+            st.error(f"Claude could not analyze the review: {exc}")
     else:
         try:
-            text_result = image_result = None
-            with st.spinner("Analyzing review..."):
-                if text.strip():
-                    text_result = load_text_model().analyze(text)
-                if image is not None:
-                    image_result = load_image_model().analyze(image)
-                prediction, scores = combine(text_result and text_result[1],
-                                             image_result and image_result[1])
+            with st.spinner("Analyzing review (text, OCR and photo in parallel)..."):
+                result = analyze_local(text, image, load_text_model(), load_image_model())
+            show_overall(result["overall"], result["scores"])
 
-            st.subheader("Overall result")
-            box = {"positive": st.success, "negative": st.error}.get(prediction, st.info)
-            box(f"{EMOJI[prediction]} {prediction.title()}")
-            if text_result:
-                st.caption(f"Text language detected: {LANGUAGE[text_result[2]]}")
-            st.metric("Combined confidence", f"{scores[prediction]:.1%}")
-            show_scores(scores)
-
-            if text_result and image_result:
-                st.caption(f"Combined score = {TEXT_WEIGHT:.0%} text + {IMAGE_WEIGHT:.0%} photo.")
-                left, right = st.columns(2)
-                with left:
-                    st.markdown(f"**Text:** {EMOJI[text_result[0]]} {text_result[0].title()}")
-                    show_scores(text_result[1])
-                with right:
-                    st.markdown(f"**Photo:** {EMOJI[image_result[0]]} {image_result[0].title()}")
-                    st.image(image, use_container_width=True)
-                    show_scores(image_result[1])
-            elif image_result:
+            parts = [p for p in ("text", "ocr", "image") if result[p]]
+            if len(parts) > 1 or result["ocr"]:
+                st.caption("Each part's weight grows with how sure it is.")
+            columns = st.columns(len(parts)) if parts else []
+            for column, part in zip(columns, parts):
+                with column:
+                    if part == "text":
+                        show_part("Text", result["text"],
+                                  f"Language: {LANGUAGE[result['text'][2]]}")
+                    elif part == "ocr":
+                        show_part("Text in photo (OCR)", result["ocr"],
+                                  f"Language: {LANGUAGE[result['ocr'][2]]}")
+                    else:
+                        show_part("Photo", result["image"])
+            if image is not None:
                 st.image(image, use_container_width=True)
+            if result["ocr_text"]:
+                st.markdown("**Text read from the photo (OCR):**")
+                st.text(result["ocr_text"])
         except Exception as exc:
             st.error(f"Unable to analyze review: {exc}")
 
@@ -116,7 +168,8 @@ with st.expander("Example inputs"):
     st.write("Tiêu cực: Phở nguội và quá mặn, chờ cả tiếng mới có.")
 
 st.divider()
-st.caption("Text models: 5CD-AI ViSoBERT (Vietnamese), CardiffNLP Twitter RoBERTa (English). Photo model: OpenAI CLIP ViT-B/32 (zero-shot). "
-           "RoBERTa and CLIP are quantized ONNX conversions by Xenova; ViSoBERT is converted to ONNX at build time. Predictions may be wrong, especially for "
-           "sarcasm, mixed opinions, or photos that do not show the food clearly. "
-           "Long input may be truncated to 512 tokens.")
+st.caption(f"Online engine: Anthropic {CLAUDE_MODEL} (sends the review to Anthropic's API). "
+           "Local engine: 5CD-AI ViSoBERT (Vietnamese text), CardiffNLP Twitter RoBERTa "
+           "(English text), OpenAI CLIP ViT-B/16 (photo, zero-shot), Tesseract (OCR). "
+           "Predictions may be wrong, especially for sarcasm, mixed opinions, or photos "
+           "that do not show the food clearly.")

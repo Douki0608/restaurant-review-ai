@@ -13,6 +13,11 @@ FROM python:3.12-slim
 # Hugging Face Spaces runs the container as user ID 1000.
 RUN useradd -m -u 1000 user
 
+# Tesseract OCR with the Vietnamese language pack.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-vie \
+    && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app
 
 ENV PYTHONUNBUFFERED=1
@@ -27,7 +32,7 @@ COPY download_model.py .
 RUN python download_model.py
 COPY --from=convert /app/models/vi ./models/vi
 
-COPY app.py model.py image_model.py test_model.py ./
+COPY app.py model.py image_model.py claude_model.py local_pipeline.py ocr.py test_model.py ./
 
 USER user
 

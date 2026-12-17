@@ -19,10 +19,10 @@ SOURCES = [
         },
     ),
     (
-        # Image understanding: quantized CLIP ViT-B/32 (zero-shot).
-        "Xenova/clip-vit-base-patch32",
-        "6b7c523703ae26e39be4b03774966f8571c7f523",
-        MODEL_DIR / "clip",
+        # Image understanding: quantized CLIP ViT-B/16 (zero-shot).
+        "Xenova/clip-vit-base-patch16",
+        "342fdf2f67aded64d138ff074745fb4a5d2bba5f",
+        MODEL_DIR / "clip-b16",
         {
             "tokenizer.json": "tokenizer.json",
             "preprocessor_config.json": "preprocessor_config.json",

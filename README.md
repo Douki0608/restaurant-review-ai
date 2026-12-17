@@ -13,6 +13,11 @@ short_description: Restaurant review sentiment from text and photo
 
 A local Vietnamese + English restaurant-review sentiment classifier using Streamlit and ONNX Runtime. It reads Vietnamese review text with ViSoBERT (converted to ONNX by `convert_vi_model.py`), English text with quantized RoBERTa and the review photo with quantized CLIP (zero-shot), then combines them: 70% text + 30% photo (`TEXT_WEIGHT` / `IMAGE_WEIGHT` in `image_model.py`). Edit `PROMPTS` in `image_model.py` to change what the photo model looks for. No API key or GPU is required. The source is complete; the Dockerfile, compose.yaml and .dockerignore are deliberately left for the Docker learning exercise.
 
+## Two engines
+
+- **Claude (online):** `claude_model.py` sends the review text and photo to Anthropic's API (model `claude-opus-5-5`) and gets structured JSON back. It also reads text inside the photo. Set `ANTHROPIC_API_KEY` (environment, `.env` next to `compose.yaml`, or Streamlit secrets) to enable it.
+- **Local (offline):** `local_pipeline.py` runs the text model (ViSoBERT / RoBERTa), Tesseract OCR followed by the text model, and CLIP ViT-B/16 in parallel threads, then combines them with confidence-weighted fusion (`combine()` in `image_model.py`). OCR needs the `tesseract` program with the `vie` pack (installed in Docker and via `packages.txt` on Streamlit Cloud).
+
 ## Run locally without Docker (optional)
 
 Use Python 3.12. From this folder:
@@ -47,7 +52,7 @@ ONNX conversion: https://huggingface.co/Xenova/twitter-roberta-base-sentiment-la
 
 Vietnamese text model: https://huggingface.co/5CD-AI/Vietnamese-Sentiment-visobert (revision d7738b85200272f10ba8b048d80236c8c582b581). The model card lists no license.
 
-Image model: https://huggingface.co/openai/clip-vit-base-patch32
-ONNX conversion: https://huggingface.co/Xenova/clip-vit-base-patch32/tree/6b7c523703ae26e39be4b03774966f8571c7f523
+Image model: https://huggingface.co/openai/clip-vit-base-patch16
+ONNX conversion: https://huggingface.co/Xenova/clip-vit-base-patch16/tree/342fdf2f67aded64d138ff074745fb4a5d2bba5f
 
 The downloaded weights are not bundled in this source archive. Review upstream model terms before redistributing weights or a prebuilt image. The model is primarily English and can misinterpret sarcasm, ambiguity and mixed opinions. Confidence scores are not guaranteed accuracy.

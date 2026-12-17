@@ -73,20 +73,72 @@ VIETNAMESE_CHARS = re.compile(
     "[àáảãạăằắẳẵặâầấẩẫậđèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵ]", re.IGNORECASE)
 # Common Vietnamese words typed without accents ("mon an ngon qua").
 VIETNAMESE_WORDS = {
-    # Words that are also English ("an", "do", "it") are left out on purpose.
-    "khong", "ko", "rat", "qua", "ngon", "mon", "quan", "nhan", "vien", "phuc", "vu", "gia",
-    "dat", "nhung", "va", "cua", "minh", "toi", "lam", "duoc", "nay", "thi", "cung", "nhieu",
-    "hoi", "chua", "lai", "nuoc", "pho", "bun", "banh", "te", "ngot", "nguoi",
+    # Words that are also English ("an", "do", "it", "man") are left out on purpose.
+    "khong", "ko", "k", "rat", "qua", "ngon", "mon", "quan", "nhan", "vien", "phuc", "vu",
+    "gia", "dat", "nhung", "va", "cua", "minh", "toi", "lam", "duoc", "nay", "thi", "cung",
+    "nhieu", "hoi", "chua", "lai", "nuoc", "pho", "bun", "banh", "te", "ngot", "nguoi",
+    "chan", "tot", "dep", "xau", "ban", "sach", "nhanh", "cham", "mon", "chao", "com",
+    "lau", "nem", "bep", "ngan", "qua", "luon", "lam", "nha", "hang", "thit", "ga", "bo",
+    "ca", "rau", "tuoi", "ngu", "nhat", "hay", "tuyet", "voi", "vl", "dc", "ok",
 }
+# Common English words, to tell "ngon" (Vietnamese) from "good" (English).
+ENGLISH_WORDS = {
+    "the", "a", "is", "was", "were", "are", "and", "but", "not", "very", "so", "too", "food",
+    "good", "bad", "great", "nice", "terrible", "awful", "delicious", "tasty", "service",
+    "staff", "place", "restaurant", "i", "we", "it", "this", "that", "my", "our", "of", "to",
+    "for", "with", "love", "loved", "hate", "worst", "best", "slow", "fast", "cold", "hot",
+    "price", "cheap", "expensive", "dirty", "clean", "will", "again", "never", "back",
+}
+
+# A few clear opinion words. Very short reviews ("bad", "ngon") give the models
+# little to work with, so these words steer the result for texts of a few words.
+LEXICON = {
+    "positive": {
+        "good", "great", "nice", "delicious", "tasty", "excellent", "amazing", "awesome",
+        "perfect", "love", "loved", "best", "yummy", "fresh", "friendly", "recommend",
+        "ngon", "tot", "tốt", "tuyet", "tuyệt", "dep", "đẹp", "thich", "thích", "sach", "sạch",
+        "re", "rẻ", "xuat", "xuất", "sac", "sắc", "hay", "ok", "oke", "okela",
+    },
+    "negative": {
+        "bad", "terrible", "awful", "horrible", "disgusting", "worst", "poor", "bland",
+        "dirty", "rude", "slow", "cold", "overpriced", "expensive", "hate", "gross",
+        # Unaccented forms with a second meaning ("do" = đồ, "toi" = tôi, "ban" = bạn,
+        # "hoi" = hơi, "dat" = đặt) are left out on purpose.
+        "dở", "te", "tệ", "chan", "chán", "xau", "xấu", "bẩn", "đắt",
+        "cham", "chậm", "nguoi", "nguội", "tanh", "hôi", "tồi",
+    },
+}
+NEGATIONS = {"not", "no", "never", "khong", "không", "ko", "k", "chang", "chẳng", "chua", "chưa"}
+SHORT_TEXT_WORDS = 4
+LEXICON_WEIGHT = 0.6
+
+
+def _words(text):
+    return re.findall(r"\w+", text.lower())
 
 
 def detect_language(text):
     """Return "vi" for Vietnamese, otherwise "en"."""
     if VIETNAMESE_CHARS.search(text):
         return "vi"
-    words = re.findall(r"[a-z]+", text.lower())
-    hits = sum(word in VIETNAMESE_WORDS for word in words)
-    return "vi" if words and hits >= max(2, len(words) // 3) else "en"
+    words = _words(text)
+    vi_hits = sum(word in VIETNAMESE_WORDS for word in words)
+    en_hits = sum(word in ENGLISH_WORDS for word in words)
+    return "vi" if vi_hits > en_hits else "en"
+
+
+def lexicon_label(text):
+    """Polarity of a short text from LEXICON, or None if it has no clear opinion word."""
+    words = _words(text)
+    if not words or len(words) > SHORT_TEXT_WORDS:
+        return None
+    score = 0
+    for i, word in enumerate(words):
+        sign = (word in LEXICON["positive"]) - (word in LEXICON["negative"])
+        if sign and i > 0 and words[i - 1] in NEGATIONS:
+            sign = -sign  # "not good", "khong ngon"
+        score += sign
+    return "positive" if score > 0 else "negative" if score < 0 else None
 
 
 class BilingualSentimentModel:
@@ -99,4 +151,9 @@ class BilingualSentimentModel:
         """Return (prediction, scores, language)."""
         language = detect_language(text)
         prediction, scores = self.models[language].analyze(text)
+        label = lexicon_label(text)
+        if label:
+            scores = {k: (1 - LEXICON_WEIGHT) * v + LEXICON_WEIGHT * (k == label)
+                      for k, v in scores.items()}
+            prediction = max(scores, key=scores.get)
         return prediction, scores, language

@@ -61,3 +61,11 @@ assert result["overall"] == "negative", result
 assert abs(sum(result["scores"].values()) - 1) < 1e-6
 print("pipeline:", result["overall"], "| OCR available:", ocr.available())
 print("Pipeline smoke test completed.")
+
+# Short reviews and Vietnamese typed without accents.
+for text, expected in [("bad", "negative"), ("good", "positive"), ("ngon", "positive"),
+                       ("do an ngon", "positive"), ("khong ngon", "negative"),
+                       ("not good", "negative"), ("tệ", "negative")]:
+    prediction, _, language = bilingual.analyze(text)
+    assert prediction == expected, (text, prediction, language)
+print("Short-text test completed.")

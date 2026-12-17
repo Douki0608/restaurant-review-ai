@@ -1,0 +1,6 @@
+# Streamlit Community Cloud: app packages plus what convert_vi_model.py needs.
+# Choose Python 3.12 when deploying; the torch wheel below is for 3.12 on Linux.
+-r ../requirements.txt
+torch @ https://download.pytorch.org/whl/cpu/torch-2.16.0%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl ; sys_platform == "linux" and platform_machine == "x86_64"
+transformers==4.53.3
+onnx==1.23.2

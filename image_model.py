@@ -1,0 +1,114 @@
+"""Local CPU zero-shot image sentiment with CLIP, plus text + image fusion."""
+import json
+from pathlib import Path
+
+import numpy as np
+
+from model import softmax
+
+CLIP_DIR = Path(__file__).resolve().parent / "models" / "clip"
+LABEL_ORDER = ("positive", "neutral", "negative")
+
+# Several descriptions per label; CLIP compares the photo with each one.
+# Edit these to fit your restaurant data.
+PROMPTS = {
+    "positive": [
+        "a photo of delicious, appetizing food",
+        "a photo of a beautifully plated gourmet dish",
+        "a photo of fresh, tasty-looking food at a restaurant",
+        "a photo of a cozy, clean and elegant restaurant",
+        "a photo of happy customers enjoying a meal",
+    ],
+    "neutral": [
+        "a photo of a plain, ordinary plate of food",
+        "a photo of a restaurant menu",
+        "a photo of a restaurant storefront",
+        "a photo of a table with plates and cutlery",
+        "a photo of a receipt or a bill",
+    ],
+    "negative": [
+        "a photo of burnt, unappetizing food",
+        "a photo of messy, sloppy, poorly presented food",
+        "a photo of spoiled or moldy food",
+        "a photo of a dirty restaurant table or kitchen",
+        "a photo of a hair or a bug in food",
+    ],
+}
+
+# Text usually carries the opinion; the photo supports it.
+TEXT_WEIGHT = 0.7
+IMAGE_WEIGHT = 0.3
+CLIP_LOGIT_SCALE = 100.0
+
+
+class ImageSentimentModel:
+    def __init__(self):
+        import onnxruntime as ort
+        from tokenizers import Tokenizer
+
+        required = ("tokenizer.json", "preprocessor_config.json",
+                    "text_model_quantized.onnx", "vision_model_quantized.onnx")
+        if any(not (CLIP_DIR / name).is_file() for name in required):
+            raise FileNotFoundError("CLIP model missing. Run python download_model.py first.")
+
+        config = json.loads((CLIP_DIR / "preprocessor_config.json").read_text(encoding="utf-8"))
+        self.size = config["crop_size"]["height"]
+        self.mean = np.array(config["image_mean"], dtype=np.float32).reshape(3, 1, 1)
+        self.std = np.array(config["image_std"], dtype=np.float32).reshape(3, 1, 1)
+
+        options = ort.SessionOptions()
+        options.intra_op_num_threads = 2
+        options.inter_op_num_threads = 1
+        providers = ["CPUExecutionProvider"]
+        self.vision = ort.InferenceSession(str(CLIP_DIR / "vision_model_quantized.onnx"),
+                                           sess_options=options, providers=providers)
+        text_session = ort.InferenceSession(str(CLIP_DIR / "text_model_quantized.onnx"),
+                                            sess_options=options, providers=providers)
+        tokenizer = Tokenizer.from_file(str(CLIP_DIR / "tokenizer.json"))
+
+        # Embed the prompts once; average each label's prompts into one vector.
+        label_vectors = []
+        for label in LABEL_ORDER:
+            vectors = []
+            for prompt in PROMPTS[label]:
+                ids = np.array([tokenizer.encode(prompt).ids], dtype=np.int64)
+                vectors.append(_normalize(text_session.run(None, {"input_ids": ids})[0][0]))
+            label_vectors.append(_normalize(np.mean(vectors, axis=0)))
+        self.label_vectors = np.stack(label_vectors)
+
+    def preprocess(self, image):
+        """Resize shortest side, center crop, scale and normalize (CLIP recipe)."""
+        from PIL import Image
+
+        image = image.convert("RGB")
+        width, height = image.size
+        scale = self.size / min(width, height)
+        image = image.resize((max(self.size, round(width * scale)),
+                              max(self.size, round(height * scale))), Image.BICUBIC)
+        left = (image.width - self.size) // 2
+        top = (image.height - self.size) // 2
+        image = image.crop((left, top, left + self.size, top + self.size))
+        pixels = np.asarray(image, dtype=np.float32).transpose(2, 0, 1) / 255.0
+        return ((pixels - self.mean) / self.std)[np.newaxis].astype(np.float32)
+
+    def analyze(self, image):
+        """Return (prediction, scores) for a PIL image."""
+        embedding = self.vision.run(None, {"pixel_values": self.preprocess(image)})[0][0]
+        similarities = self.label_vectors @ _normalize(embedding)
+        probabilities = softmax(CLIP_LOGIT_SCALE * similarities)
+        scores = {label: float(p) for label, p in zip(LABEL_ORDER, probabilities)}
+        return max(scores, key=scores.get), scores
+
+
+def combine(text_scores=None, image_scores=None):
+    """Weighted average of the available scores; returns (prediction, scores)."""
+    parts = [(s, w) for s, w in ((text_scores, TEXT_WEIGHT), (image_scores, IMAGE_WEIGHT)) if s]
+    if not parts:
+        raise ValueError("Provide text, an image, or both.")
+    total = sum(w for _, w in parts)
+    scores = {label: sum(s[label] * w for s, w in parts) / total for label in LABEL_ORDER}
+    return max(scores, key=scores.get), scores
+
+
+def _normalize(vector):
+    return vector / np.linalg.norm(vector)
